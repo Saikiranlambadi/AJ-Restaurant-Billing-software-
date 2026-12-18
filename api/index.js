@@ -67,6 +67,7 @@ const defaultSettings = loadJson('settings.json', {
 let pool = null;
 let useDb = false;
 let inMemoryStore = null;
+let dbInitPromise = null;
 
 function getInMemoryStore() {
   if (inMemoryStore) return inMemoryStore;
@@ -81,45 +82,84 @@ function getInMemoryStore() {
   return inMemoryStore;
 }
 
+const MENU_VERSION = 6;
+
+async function reseedMenuInDb(shopId) {
+  if (categories.length > 0) {
+    await pool.query('DELETE FROM categories WHERE shop_id=$1', [shopId]);
+    for (const x of categories) {
+      await pool.query(
+        'INSERT INTO categories(id, shop_id, name) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET shop_id=EXCLUDED.shop_id, name=EXCLUDED.name',
+        [x.id, shopId, x.name]
+      );
+    }
+    await pool.query(`SELECT setval(pg_get_serial_sequence('categories','id'), GREATEST((SELECT COALESCE(MAX(id),1) FROM categories),1), true)`);
+  }
+  if (items.length > 0) {
+    await pool.query('DELETE FROM items WHERE shop_id=$1', [shopId]);
+    for (const x of items) {
+      await pool.query(
+        'INSERT INTO items(id, shop_id, name, category_id, price, available, image) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET shop_id=EXCLUDED.shop_id, name=EXCLUDED.name, category_id=EXCLUDED.category_id, price=EXCLUDED.price, available=EXCLUDED.available, image=EXCLUDED.image',
+        [x.id, shopId, x.name, x.category_id, x.price, 1, x.image]
+      );
+    }
+    await pool.query(`SELECT setval(pg_get_serial_sequence('items','id'), GREATEST((SELECT COALESCE(MAX(id),1) FROM items),1), true)`);
+  }
+}
+
 async function db() {
   if (!process.env.DATABASE_URL) {
     useDb = false;
     getInMemoryStore();
     return;
   }
+  if (useDb && pool) return;
+  if (dbInitPromise) return dbInitPromise;
   if (!pool) {
     pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: 5 });
   }
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS shops (id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'Owner');
-      CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE, name TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS items (id SERIAL PRIMARY KEY, shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE, name TEXT NOT NULL, category_id INTEGER, price NUMERIC(12,2) NOT NULL DEFAULT 0, available INTEGER NOT NULL DEFAULT 1, image TEXT DEFAULT '');
-      CREATE TABLE IF NOT EXISTS settings (shop_id TEXT PRIMARY KEY REFERENCES shops(id) ON DELETE CASCADE, restaurant_name TEXT NOT NULL, address TEXT NOT NULL, phone TEXT NOT NULL, paper_size TEXT NOT NULL DEFAULT '80mm');
-      CREATE TABLE IF NOT EXISTS bills (id BIGSERIAL PRIMARY KEY, shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE, bill_no TEXT NOT NULL, restaurant_name TEXT NOT NULL, address TEXT NOT NULL, phone TEXT NOT NULL, total NUMERIC(12,2) NOT NULL DEFAULT 0, payment_method TEXT NOT NULL, cash_amount NUMERIC(12,2) NOT NULL DEFAULT 0, upi_amount NUMERIC(12,2) NOT NULL DEFAULT 0, card_amount NUMERIC(12,2) NOT NULL DEFAULT 0, created_at TIMESTAMPTZ NOT NULL, items JSONB NOT NULL DEFAULT '[]'::jsonb, UNIQUE(shop_id, bill_no));
-      CREATE INDEX IF NOT EXISTS bills_shop_created_idx ON bills(shop_id, created_at DESC);
-      CREATE INDEX IF NOT EXISTS items_shop_idx ON items(shop_id);
-      CREATE INDEX IF NOT EXISTS categories_shop_idx ON categories(shop_id);
-    `);
-    const hash = await bcrypt.hash('Ajay@1234', 10);
-    await pool.query(`INSERT INTO shops(id, username, password_hash, name, role) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING`, [SHOP_ID, 'ajay', hash, 'Ajay', 'Owner']);
-    await pool.query(`INSERT INTO settings(shop_id, restaurant_name, address, phone, paper_size) VALUES($1,$2,$3,$4,$5) ON CONFLICT(shop_id) DO NOTHING`, [SHOP_ID, defaultSettings.restaurant_name, defaultSettings.address, defaultSettings.phone, defaultSettings.paper_size]);
-    const c = await pool.query('SELECT COUNT(*)::int AS n FROM categories WHERE shop_id=$1', [SHOP_ID]);
-    if (c.rows[0].n === 0 && categories.length > 0) {
-      for (const x of categories) await pool.query('INSERT INTO categories(id, shop_id, name) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET shop_id=EXCLUDED.shop_id, name=EXCLUDED.name', [x.id, SHOP_ID, x.name]);
-      await pool.query(`SELECT setval(pg_get_serial_sequence('categories','id'), GREATEST((SELECT COALESCE(MAX(id),1) FROM categories),1), true)`);
+  dbInitPromise = (async () => {
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS shops (id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'Owner');
+        CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE, name TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS items (id SERIAL PRIMARY KEY, shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE, name TEXT NOT NULL, category_id INTEGER, price NUMERIC(12,2) NOT NULL DEFAULT 0, available INTEGER NOT NULL DEFAULT 1, image TEXT DEFAULT '');
+        CREATE TABLE IF NOT EXISTS settings (shop_id TEXT PRIMARY KEY REFERENCES shops(id) ON DELETE CASCADE, restaurant_name TEXT NOT NULL, address TEXT NOT NULL, phone TEXT NOT NULL, paper_size TEXT NOT NULL DEFAULT '80mm');
+        ALTER TABLE settings ADD COLUMN IF NOT EXISTS menu_version INTEGER NOT NULL DEFAULT 1;
+        CREATE TABLE IF NOT EXISTS bills (id BIGSERIAL PRIMARY KEY, shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE, bill_no TEXT NOT NULL, restaurant_name TEXT NOT NULL, address TEXT NOT NULL, phone TEXT NOT NULL, total NUMERIC(12,2) NOT NULL DEFAULT 0, payment_method TEXT NOT NULL, cash_amount NUMERIC(12,2) NOT NULL DEFAULT 0, upi_amount NUMERIC(12,2) NOT NULL DEFAULT 0, card_amount NUMERIC(12,2) NOT NULL DEFAULT 0, created_at TIMESTAMPTZ NOT NULL, items JSONB NOT NULL DEFAULT '[]'::jsonb, UNIQUE(shop_id, bill_no));
+        CREATE INDEX IF NOT EXISTS bills_shop_created_idx ON bills(shop_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS items_shop_idx ON items(shop_id);
+        CREATE INDEX IF NOT EXISTS categories_shop_idx ON categories(shop_id);
+      `);
+      const hash = await bcrypt.hash('Ajay@1234', 10);
+      await pool.query(`INSERT INTO shops(id, username, password_hash, name, role) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING`, [SHOP_ID, 'ajay', hash, 'Ajay', 'Owner']);
+      await pool.query(`INSERT INTO settings(shop_id, restaurant_name, address, phone, paper_size, menu_version) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(shop_id) DO NOTHING`, [SHOP_ID, defaultSettings.restaurant_name, defaultSettings.address, defaultSettings.phone, defaultSettings.paper_size, 1]);
+      const mv = await pool.query('SELECT menu_version FROM settings WHERE shop_id=$1', [SHOP_ID]);
+      const currentVersion = Number(mv.rows[0]?.menu_version || 1);
+      if (currentVersion < MENU_VERSION && categories.length > 0 && items.length > 0) {
+        await reseedMenuInDb(SHOP_ID);
+        await pool.query('UPDATE settings SET menu_version=$1 WHERE shop_id=$2', [MENU_VERSION, SHOP_ID]);
+      } else {
+        const c = await pool.query('SELECT COUNT(*)::int AS n FROM categories WHERE shop_id=$1', [SHOP_ID]);
+        if (c.rows[0].n === 0 && categories.length > 0) {
+          for (const x of categories) await pool.query('INSERT INTO categories(id, shop_id, name) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET shop_id=EXCLUDED.shop_id, name=EXCLUDED.name', [x.id, SHOP_ID, x.name]);
+          await pool.query(`SELECT setval(pg_get_serial_sequence('categories','id'), GREATEST((SELECT COALESCE(MAX(id),1) FROM categories),1), true)`);
+        }
+        const it = await pool.query('SELECT COUNT(*)::int AS n FROM items WHERE shop_id=$1', [SHOP_ID]);
+        if (it.rows[0].n === 0 && items.length > 0) {
+          for (const x of items) await pool.query('INSERT INTO items(id, shop_id, name, category_id, price, available, image) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET shop_id=EXCLUDED.shop_id, name=EXCLUDED.name, category_id=EXCLUDED.category_id, price=EXCLUDED.price, available=EXCLUDED.available, image=EXCLUDED.image', [x.id, SHOP_ID, x.name, x.category_id, x.price, x.available, x.image]);
+          await pool.query(`SELECT setval(pg_get_serial_sequence('items','id'), GREATEST((SELECT COALESCE(MAX(id),1) FROM items),1), true)`);
+        }
+      }
+      useDb = true;
+    } catch (err) {
+      console.warn('[API] Postgres connection failed, using local storage fallback:', err.message);
+      useDb = false;
+      dbInitPromise = null;
+      getInMemoryStore();
     }
-    const it = await pool.query('SELECT COUNT(*)::int AS n FROM items WHERE shop_id=$1', [SHOP_ID]);
-    if (it.rows[0].n === 0 && items.length > 0) {
-      for (const x of items) await pool.query('INSERT INTO items(id, shop_id, name, category_id, price, available, image) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET shop_id=EXCLUDED.shop_id, name=EXCLUDED.name, category_id=EXCLUDED.category_id, price=EXCLUDED.price, available=EXCLUDED.available, image=EXCLUDED.image', [x.id, SHOP_ID, x.name, x.category_id, x.price, x.available, x.image]);
-      await pool.query(`SELECT setval(pg_get_serial_sequence('items','id'), GREATEST((SELECT COALESCE(MAX(id),1) FROM items),1), true)`);
-    }
-    useDb = true;
-  } catch (err) {
-    console.warn('[API] Postgres connection failed, using local storage fallback:', err.message);
-    useDb = false;
-    getInMemoryStore();
-  }
+  })();
+  return dbInitPromise;
 }
 
 function send(res, status, body) {
@@ -243,10 +283,10 @@ export default async function handler(req, res) {
       const forceReseed = req.url && req.url.includes('reseed=true');
       if (useDb) {
         if (forceReseed) {
-          await pool.query('DELETE FROM items WHERE shop_id=$1', [shopId]);
+          await reseedMenuInDb(shopId);
         }
         let q = await pool.query('SELECT i.id,i.name,i.category_id,i.price,i.available,i.image,c.name AS category_name FROM items i LEFT JOIN categories c ON c.id=i.category_id AND c.shop_id=i.shop_id WHERE i.shop_id=$1 ORDER BY i.id', [shopId]);
-        if ((q.rows.length === 0 || forceReseed) && items.length > 0) {
+        if (q.rows.length === 0 && !forceReseed && items.length > 0) {
           for (const x of items) await pool.query('INSERT INTO items(id, shop_id, name, category_id, price, available, image) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET shop_id=EXCLUDED.shop_id, name=EXCLUDED.name, category_id=EXCLUDED.category_id, price=EXCLUDED.price, available=EXCLUDED.available, image=EXCLUDED.image', [x.id, shopId, x.name, x.category_id, x.price, 1, x.image]);
           await pool.query(`SELECT setval(pg_get_serial_sequence('items','id'), GREATEST((SELECT COALESCE(MAX(id),1) FROM items),1), true)`);
           q = await pool.query('SELECT i.id,i.name,i.category_id,i.price,i.available,i.image,c.name AS category_name FROM items i LEFT JOIN categories c ON c.id=i.category_id AND c.shop_id=i.shop_id WHERE i.shop_id=$1 ORDER BY i.id', [shopId]);
@@ -257,6 +297,9 @@ export default async function handler(req, res) {
         }
         return send(res, 200, q.rows);
       } else {
+        if (forceReseed || !mem.categories || mem.categories.length === 0) {
+          mem.categories = JSON.parse(JSON.stringify(categories));
+        }
         if (forceReseed || !mem.items || mem.items.length === 0) {
           mem.items = JSON.parse(JSON.stringify(items)).map(x => ({ ...x, available: 1 }));
         }

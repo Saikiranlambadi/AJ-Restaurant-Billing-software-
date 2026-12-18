@@ -1,34 +1,54 @@
 [
   {
     "id": 1,
-    "name": "STARTERS (VEG)"
+    "name": "VEG BIRYANI"
   },
   {
     "id": 2,
-    "name": "STARTERS (NON VEG)"
+    "name": "NON-VEG BIRYANI"
   },
   {
     "id": 3,
-    "name": "VEG CURRYS"
+    "name": "ARABIAN MANDI"
   },
   {
     "id": 4,
-    "name": "NON VEG"
+    "name": "COOL & BEVARAGES"
   },
   {
     "id": 5,
-    "name": "NAANS"
+    "name": "VEG CURRIES"
   },
   {
     "id": 6,
-    "name": "BIRYANI VEG"
+    "name": "NON-VEG CURRIES"
   },
   {
     "id": 7,
-    "name": "NON VEG BIRYANI"
+    "name": "VEG & NON-VEG RICE"
   },
   {
     "id": 8,
-    "name": "BEVERAGES & COOL DRINKS"
+    "name": "VEG SOUP"
+  },
+  {
+    "id": 9,
+    "name": "NON-VEG SOUP"
+  },
+  {
+    "id": 10,
+    "name": "STARTER VEG."
+  },
+  {
+    "id": 11,
+    "name": "STARTER NON-VEG."
+  },
+  {
+    "id": 12,
+    "name": "TANDOORI"
+  },
+  {
+    "id": 13,
+    "name": "ROTI'S"
   }
 ]
